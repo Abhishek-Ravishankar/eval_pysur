@@ -234,27 +234,57 @@ def getFitEvaluator(res):
     if res is None:
         return None
 
-    def greedyfitEvaluator(x):
-        basisFuncEvals = np.array([
-                np.prod(
-                  np.array([
-                    basisFunction(
-                      res['bfTypes'][j],
-                      orders[j],
-                      res['minVals'][j],
-                      res['maxVals'][j])(x[j])
-                    for j in range(len(x))]), 0)
-                for orders in res['bfOrders']])
-        return res['coefs'].dot(basisFuncEvals)
-
     def gprfitEvaluator(x):
         GPR_eval  = gpr_predictObject.GPR_predict([x])
-        return GPR_eval['y'][0] # This probaly needs to change if len(x) != 1
+        return GPR_eval['y'][0] # This probably needs to change if len(x) != 1
 
     if 'fitType' in res and res['fitType'] == 'GPR':
         gpr_predictObject = GPRPredictor(res)
         return gprfitEvaluator
     else:
+        coefs = res['coefs']
+        bf_orders = res['bfOrders']
+        num_dimensions = len(res['minVals'])
+        bf_types = res['bfTypes']
+        min_vals = res['minVals']
+        max_vals = res['maxVals']
+
+        # Pre-compute an integer matrix of orders for all terms once at initialization
+        # shape: (n_terms, num_dimensions)
+        order_matrix = np.array(bf_orders, dtype=int)
+        
+        # Determine the maximum order needed for each dimension
+        if len(order_matrix) > 0:
+            max_orders = np.max(order_matrix, axis=0)
+        else:
+            max_orders = np.zeros(num_dimensions, dtype=int)
+
+        # Pre-instantiate the 1D basis functions up to the maximum order needed
+        basis_funcs_grid = {j: [] for j in range(num_dimensions)}
+        for j in range(num_dimensions):
+            for order in range(max_orders[j] + 1):
+                func = basisFunction(bf_types[j], order, min_vals[j], max_vals[j])
+                basis_funcs_grid[j].append(func)
+
+        def greedyfitEvaluator(x):
+            grid_evals = []
+            for j in range(num_dimensions):
+                dim_evals = [func(x[j]) for func in basis_funcs_grid[j]]
+                grid_evals.append(np.array(dim_evals))
+
+            if np.isscalar(x[0]):
+                # Handles single point evaluations where coordinates are scalars
+                basisFuncEvals = grid_evals[0][order_matrix[:, 0]]
+                for j in range(1, num_dimensions):
+                    basisFuncEvals = basisFuncEvals * grid_evals[j][order_matrix[:, j]]
+                return coefs.dot(basisFuncEvals)
+            else:
+                # Handles vectorized multi-point array evaluations grid arrays
+                basisFuncEvals = grid_evals[0][order_matrix[:, 0], :]
+                for j in range(1, num_dimensions):
+                    basisFuncEvals = basisFuncEvals * grid_evals[j][order_matrix[:, j], :]
+                return coefs.dot(basisFuncEvals)
+
         return greedyfitEvaluator
 
 
